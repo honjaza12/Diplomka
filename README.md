@@ -18,6 +18,5 @@ Experimental measurements of particle jets are distorted by finite detector reso
 * **Environment:** Linux (Ubuntu), Git
 
 ## Repository Structure
-* `unfolding.cpp` – Core unfolding pipeline, regularization tuning, and spectrum comparison.
-EOF
+* `unfolding.cpp` – Core unfolding pipeline, regularization tuning, and spectrum comparison
 
