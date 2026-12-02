@@ -1,4 +1,3 @@
-cat << 'EOF' > README.md
 # Recoil-Jet $p_{\mathrm{T}}$ Spectrum Unfolding (ALICE / CERN)
 
 Statistical data analysis and signal reconstruction pipeline developed in **C++** using **CERN ROOT** and **RooUnfold** as part of my Master's thesis in Nuclear and Particle Physics at CTU in Prague (FNSPE).
