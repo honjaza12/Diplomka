@@ -149,8 +149,61 @@ TH1D* getRelSysDouble(const TH1D* hDef, const TH1D* hVar1, const TH1D* hVar2, co
 
 
 
+TH1D* resampleHistogramAsPDF(const TH1D* hSource, 
+                             const std::vector<double>& targetBins, 
+                             const TString& newName, 
+                             Long64_t nSamples = 1000000) 
+{
+    if (!hSource) return nullptr;
+
+    int nTargetBins = targetBins.size() - 1;
+    TH1D* hTarget = new TH1D(newName, hSource->GetTitle(), nTargetBins, targetBins.data());
+    hTarget->SetDirectory(nullptr);
+    hTarget->Sumw2();
+
+    // clone deltarecoil for new binning and resampling
+    TH1D* hPdf = (TH1D*) hSource->Clone(newName + "_pdf_tmp");
+    hPdf->SetDirectory(nullptr);
+
+    for (int b = 1; b <= hPdf->GetNbinsX(); ++b) {
+        if (hPdf->GetBinContent(b) < 0.0) {
+            hPdf->SetBinContent(b, 0.0);
+        }
+    }
+
+    double totalIntegral = hPdf->Integral();
+    if (totalIntegral <= 0.0) {
+        delete hPdf;
+        return hTarget;
+    }
+
+    // Set Seed for reproducibility;
+    // TH1::GetRandom() automaticky respektuje proměnnou šířku binů (vzorkuje rovnoměrně uvnitř každého binu)
+    TRandom3 rng(67);
+    for (Long64_t i = 0; i < nSamples; ++i) {
+        double val = hPdf->GetRandom(&rng);
+        hTarget->Fill(val);
+    }
+
+    // Scale back to the original yield (number of jets)
+    hTarget->Scale(totalIntegral / static_cast<double>(nSamples));
+    for (int b = 1; b <= hTarget->GetNbinsX(); ++b) {
+        hTarget->SetBinError(b, 0.0);
+    }
+
+    delete hPdf;
+    return hTarget;
+}
+
+
+
+// Defaultní binování
 const std::vector<double> jetPtMeas = {5, 10, 15, 20, 25, 30, 45, 60, 80};
 const std::vector<double> jetPtTrue = {0, 5, 10, 20, 30, 45, 60, 80, 100};
+
+// Alternativní binování pro systematickou chybu (posunuté vnitřní hranice o +1 GeV, zachovaný celkový rozsah)
+const std::vector<double> jetPtMeasAlt = {5, 11, 16, 21, 26, 31, 46, 61, 80};
+const std::vector<double> jetPtTrueAlt = {0, 6, 11, 21, 31, 46, 61, 81, 100};
 
 //const std::vector<double> jetPtMeas = {5, 11, 16, 21, 26, 31, 46, 61, 80};   //Shifted by +1 GeV
 
@@ -173,10 +226,12 @@ int bestIter = 5;
 int colors[] = {kBlue, kRed, kGreen, kMagenta, kOrange, kCyan, kViolet, kPink, kYellow, kGray};
 
 void processDataUnfolding(const TString& dataFile, 
-                         const TString& matrixFile, 
-                         const TString& histPrefix = "deltaRecoil", 
-                         const TString& outFile = "UnfoldedResults.root",
-                         const TH1* hCustomPrior = nullptr) 
+                          const TString& matrixFile, 
+                          const TString& histPrefix = "deltaRecoil", 
+                          const TString& outFile = "UnfoldedResults.root",
+                          const TH1* hCustomPrior = nullptr,
+                          const std::vector<double>& customPtMeas = jetPtMeas,
+                          const std::vector<double>& customPtTrue = jetPtTrue) 
 {
     gStyle->SetOptStat(0);
 
@@ -202,24 +257,25 @@ void processDataUnfolding(const TString& dataFile,
         return;
     }
 
-
     TFile* fPrior = TFile::Open("ppAnalysisResults.root", "READ");
     if (!fPrior || fPrior->IsZombie()) {
-        std::cerr << "Chyba: Nelze otevrit datovy soubor: " << "ppAnalysisResults.root" << std::endl;
+        std::cerr << "Chyba: Nelze otevrit datovy soubor: ppAnalysisResults.root" << std::endl;
+        fOutUnfolding->Close();
+        fData->Close();
         fMatrix->Close();
         return;
     }
 
-
-
-    TH1D* hTruthPrior_in = nullptr; 
-
-    hTruthPrior_in = (TH1D*)fPrior->Get("recoil-jets/hPartLevelInclusiveJetsPt");
-    if(!hTruthPrior_in){ cout <<"--------------------------"<<endl;
-
+    TH1D* hTruthPrior_in = (TH1D*)fPrior->Get("recoil-jets/hPartLevelInclusiveJetsPt");
+    if (!hTruthPrior_in) {
+        std::cerr << "Chyba: Nelze nacist hPartLevelInclusiveJetsPt" << std::endl;
+        fPrior->Close();
+        fOutUnfolding->Close();
+        fData->Close();
+        fMatrix->Close();
         return;
-        }
-    TH1D* hTruthPrior = rebin1D(hTruthPrior_in, jetPtTrue,"hTruthPrior_in_rebinned");
+    }
+    TH1D* hTruthPrior = rebin1D(hTruthPrior_in, customPtTrue, "hTruthPrior_in_rebinned");
 
 
     ///////////////////////////////CENTRALITY LOOP////////////////////////////////////
@@ -235,7 +291,7 @@ void processDataUnfolding(const TString& dataFile,
         TH2* hFullRM_in = nullptr; 
         fMatrix->GetObject(Form("hFullRM_counts_%d_%d", c1, c2), hFullRM_in);
         if (!hFullRM_in || hFullRM_in->Integral() <= 0) {
-            std::cout << "Varování: Matice hFullRM_counts_" << c1 << "_" << c2 << " je prázdná neboli nebyla nalezena! Přeskakuji." << std::endl;
+            std::cout << "Varování: Matice hFullRM_counts_" << c1 << "_" << c2 << " je prázdná nebo nebyla nalezena! Přeskakuji." << std::endl;
             continue;
         }
 
@@ -248,49 +304,12 @@ void processDataUnfolding(const TString& dataFile,
 
         //////////////////////////////////REBINNING////////////////////////////////////
 
-        TH2D* hFullRM   = rebin2D(hFullRM_in, jetPtMeas, jetPtTrue, Form("hFullRM_counts_rebinned_%d_%d", c1, c2));
-        TH1D* hMeasured = rebin1D(hMeasured_in, jetPtMeas, Form("hMeasured_rebinned_%d_%d", c1, c2));
-
-        ///////////////////////// RE-WEIGHTING MATICE////////////////////////
-        /*
-        if (hCustomPrior && hCustomPrior->Integral() > 0) {
-            std::cout << " Aplikuji re-weighting matice odezvy..." << std::endl;
-
-            TH1D* hOrigPrior = hFullRM->ProjectionY(Form("hOrigPrior_tmp_%d_%d", c1, c2));
-            TH1D* hCustomReb = rebin1D(hCustomPrior, jetPtTrue, Form("hCustomReb_tmp_%d_%d", c1, c2));
-
-            double intOrig   = hOrigPrior->Integral();
-            double intCustom = hCustomReb->Integral();
-
-            if (intOrig > 0.0 && intCustom > 0.0) {
-                // Normalizace obou priorů na 1 pro získání tvarového poměru
-                hOrigPrior->Scale(1.0 / intOrig);
-                hCustomReb->Scale(1.0 / intCustom);
-
-                // Přenásobení sloupců RM (particle-level osa Y) poměrem w(y) = Custom(y) / Orig(y)
-                for (int iy = 1; iy <= hFullRM->GetNbinsY(); ++iy) {
-                    double origVal   = hOrigPrior->GetBinContent(iy);
-                    double customVal = hCustomReb->GetBinContent(iy);
-
-                    double weight = (origVal > 0.0) ? (customVal / origVal) : 1.0;
-
-                    for (int ix = 1; ix <= hFullRM->GetNbinsX(); ++ix) {
-                        hFullRM->SetBinContent(ix, iy, hFullRM->GetBinContent(ix, iy) * weight);
-                        hFullRM->SetBinError(ix, iy, hFullRM->GetBinError(ix, iy) * weight);
-                    }
-                }
-            }
-            delete hOrigPrior;
-            delete hCustomReb;
-        } else {
-            std::cout << " Používám původní prior z matice odezvy (bez re-weightingu)." << std::endl;
-        }*/
+        TH2D* hFullRM   = rebin2D(hFullRM_in, customPtMeas, customPtTrue, Form("hFullRM_counts_rebinned_%d_%d", c1, c2));
+        TH1D* hMeasured = rebin1D(hMeasured_in, customPtMeas, Form("hMeasured_rebinned_%d_%d", c1, c2));
 
         /////////////////////////PREPARATION FOR UNFOLDING////////////////////////////////////
-        
 
-
-        TH1D* hRaw        = hFullRM->ProjectionX(Form("hRaw_%d_%d", c1, c2));
+        TH1D* hRaw = hFullRM->ProjectionX(Form("hRaw_%d_%d", c1, c2));
         hTruthPrior->SetDirectory(nullptr);
         hRaw->SetDirectory(nullptr);
 
@@ -323,10 +342,9 @@ void processDataUnfolding(const TString& dataFile,
             fOutUnfolding->cd();
             hUnfolded->Write();
 
-            // Uložení Pearsonovy matice pro bestIter
             if (iter == bestIter) {
                 TMatrixD cov = unfold.Eunfold(RooUnfolding::kCovariance);
-                TH2D* hPearson = getPearsonMatrix(cov, jetPtTrue, Form("hPearson_%d_%d_iter%d", c1, c2, iter), "Pearson Matrix");
+                TH2D* hPearson = getPearsonMatrix(cov, customPtTrue, Form("hPearson_%d_%d_iter%d", c1, c2, iter), "Pearson Matrix");
                 hPearson->Write();
             }
         }
@@ -367,11 +385,12 @@ void processDataUnfolding(const TString& dataFile,
         cvs1->Write();
     }
 
+    delete hTruthPrior;
+    fPrior->Close();
     fOutUnfolding->Close();
     fMatrix->Close();
     fData->Close();
 }
-
 
 
 void processRefoldingTest(const TString& unfoldedFile = "UnfoldedResults_DeltaRecoil.root",
@@ -1000,13 +1019,13 @@ void processSystematicUncertainties(
     const TString& svdFile     = "SVD_vs_Bayes_Comparison.root",
     const TString& priorFile   = "UnfoldedResults_DeltaRecoil_FlatPrior.root",
     const TString& outFile     = "SystematicUncertainties.root",
-    const TString& shiftedFile = "UnfoldedResults_DeltaRecoil_Shifted.root")
+    const TString& shiftedFile = "UnfoldedResults_DeltaRecoil_AltBinning.root")
 {
     gStyle->SetOptStat(0);
 
-    TFile* fDef   = TFile::Open(defaultFile, "READ");
-    TFile* fSvd   = TFile::Open(svdFile,     "READ");
-    TFile* fPrior = TFile::Open(priorFile,   "READ");
+    TFile* fDef     = TFile::Open(defaultFile, "READ");
+    TFile* fSvd     = TFile::Open(svdFile,     "READ");
+    TFile* fPrior   = TFile::Open(priorFile,   "READ");
     TFile* fShifted = TFile::Open(shiftedFile, "READ");
 
     if (!fDef || fDef->IsZombie()) {
@@ -1030,7 +1049,6 @@ void processSystematicUncertainties(
 
         std::cout << "\n--- Processing Centrality " << c1 << "-" << c2 << "% ---" << std::endl;
 
-
         TH1D* hDefault = nullptr;
         fDef->GetObject(Form("hUnfoldedRaw_%d_%d_iter%d", c1, c2, bestBayesIter), hDefault);
 
@@ -1039,89 +1057,85 @@ void processSystematicUncertainties(
             continue;
         }
 
-        ////////////Variace pro ITERACE (iter + 1 a iter - 1)////////////
+        // Variace pro ITERACE (iter + 1 a iter - 1)
         TH1D* hIterPlus  = nullptr;
         TH1D* hIterMinus = nullptr;
         fDef->GetObject(Form("hUnfoldedRaw_%d_%d_iter%d", c1, c2, bestBayesIter + 1), hIterPlus);
         fDef->GetObject(Form("hUnfoldedRaw_%d_%d_iter%d", c1, c2, bestBayesIter - 1), hIterMinus);
 
-        //////////////Variace pro METODU unfoldingu (SVD)/////////////////////
+        // Variace pro METODU unfoldingu (SVD)
         TH1D* hSvd = nullptr;
         if (fSvd && !fSvd->IsZombie()) {
             fSvd->GetObject(Form("hUnfoldedSVD_%d_%d_k%d", c1, c2, kRegSvd), hSvd);
         }
 
-        //////////////Variace pro PRIOR (např. Flat)/////////////////////
+        // Variace pro PRIOR
         TH1D* hPriorVar = nullptr;
         if (fPrior && !fPrior->IsZombie()) {
             fPrior->GetObject(Form("hUnfoldedRaw_%d_%d_iter%d", c1, c2, bestBayesIter), hPriorVar);
         }
 
-        // Variace pro BINOVÁNÍ (posun o +1 GeV)
+        // Variace pro BINOVÁNÍ (načtení alternativního unfoldingu a převzorkování přes PDF do jetPtTrue)
         TH1D* hBinShift = nullptr;
         if (fShifted && !fShifted->IsZombie()) {
-            fShifted->GetObject(Form("hUnfoldedRaw_%d_%d_iter%d", c1, c2, bestBayesIter), hBinShift);
+            TH1D* hAltUnfolded = nullptr;
+            fShifted->GetObject(Form("hUnfoldedRaw_%d_%d_iter%d", c1, c2, bestBayesIter), hAltUnfolded);
+            if (hAltUnfolded) {
+                hBinShift = resampleHistogramAsPDF(
+                    hAltUnfolded, 
+                    jetPtTrue, 
+                    Form("hUnfoldedAltBinning_resampled_%d_%d", c1, c2), 
+                    5000000 // 5 milionů vzorků pro zanedbatelný MC šum
+                );
+            } else {
+                std::cerr << "  Varování: Alternativní spektrum v " << shiftedFile << " nenalezeno!" << std::endl;
+            }
         }
 
         // ==================== VÝPOČET JEDNOTLIVÝCH SLOŽEK ====================
 
-        // Nejistota z poctu iteraci (±1 iterace)
         TH1D* hSysIter = getRelSysDouble(hDefault, hIterPlus, hIterMinus, 
-                                           Form("hSysRel_Iter_%d_%d", c1, c2), 
-                                           Form("Iteration Uncertainty (%d-%d%%)", c1, c2));
+                                         Form("hSysRel_Iter_%d_%d", c1, c2), 
+                                         Form("Iteration Uncertainty (%d-%d%%)", c1, c2));
 
-        // Nejistota z metody (Bayes vs SVD)
         TH1D* hSysMethod = getRelSysSingle(hDefault, hSvd, 
                                            Form("hSysRel_Method_%d_%d", c1, c2), 
                                            Form("Method Uncertainty (%d-%d%%)", c1, c2));
 
-        // Nejistota z tvaru prioru
         TH1D* hSysPrior = getRelSysSingle(hDefault, hPriorVar, 
                                           Form("hSysRel_Prior_%d_%d", c1, c2), 
                                           Form("Prior Shape Uncertainty (%d-%d%%)", c1, c2));
-        // Nejistota z binování (posun o +1 GeV)
+
         TH1D* hSysBinShift = getRelSysSingle(hDefault, hBinShift, 
                                              Form("hSysRel_BinShift_%d_%d", c1, c2), 
                                              Form("Bin Shift Uncertainty (%d-%d%%)", c1, c2));
 
-        // ==================== Sectu v kvadratu ====================
+        // ==================== SČÍTÁNÍ V KVADRÁTU ====================
 
         TH1D* hSysTotalRel = (TH1D*) hDefault->Clone(Form("hSysRel_Total_%d_%d", c1, c2));
         hSysTotalRel->Reset();
         hSysTotalRel->SetTitle(Form("Total Systematic Uncertainty (%d-%d%%);p_{T,part} (GeV/c);Relative uncertainty", c1, c2));
 
-        
         TH1D* hDefaultWithSys = (TH1D*) hDefault->Clone(Form("hUnfoldedWithSys_%d_%d", c1, c2));
         hDefaultWithSys->SetTitle(Form("Unfolded Spectrum with Sys. Error (%d-%d%%);p_{T,part} (GeV/c);N_{jets}", c1, c2));
 
         int nBins = hDefault->GetNbinsX();
         for (int b = 1; b <= nBins; ++b) {
-            double errIter   = hSysIter->GetBinContent(b);
-            double errMethod = hSysMethod->GetBinContent(b);
-            double errPrior  = hSysPrior->GetBinContent(b);
+            double errIter     = hSysIter->GetBinContent(b);
+            double errMethod   = hSysMethod->GetBinContent(b);
+            double errPrior    = hSysPrior->GetBinContent(b);
             double errBinShift = hSysBinShift->GetBinContent(b);
 
-
-            //double errIter   = 0;
-            //double errMethod = 0;
-            //double errPrior  = 0;
-
-
-            //Chyba z iterace je minimalni ve vsech binech - max 10%
-            //Chyba z metody je obrovska v prvnich dvou binech (0-10 GeV/c) - az skoro 1000%. Predpokladam, ze SVD spatne unfolduje na zacatku spektra.
-            //Chyba z prioru je velka v prvnich dvou binech a obrovska v poslednim binu (80-100 GeV/c).
-            
             double totalRelErr = std::sqrt(errIter * errIter + errMethod * errMethod + errPrior * errPrior + errBinShift * errBinShift);
 
             hSysTotalRel->SetBinContent(b, totalRelErr);
             hSysTotalRel->SetBinError(b, 0.0);
 
-            
             double valDef = hDefault->GetBinContent(b);
             hDefaultWithSys->SetBinError(b, valDef * totalRelErr);
         }
 
-        /////////////////////////////// ulozit a nakreslit /////////////////////////////////////////
+        /////////////////////////////// ULOŽIT A NAKRESLIT /////////////////////////////////////////
 
         fOut->cd();
         hSysIter->Write();
@@ -1130,16 +1144,19 @@ void processSystematicUncertainties(
         hSysBinShift->Write();
         hSysTotalRel->Write();
         hDefaultWithSys->Write();
+        if (hBinShift) {
+            hBinShift->Write(); // Uložení převzorkovaného spektra pro kontrolu
+            delete hBinShift;
+        }
 
-        
         TCanvas* cSys = new TCanvas(Form("canvas_sys_summary_%d_%d", c1, c2), 
-                                   Form("Systematic Breakdown %d-%d%%", c1, c2), 800, 600);
+                                    Form("Systematic Breakdown %d-%d%%", c1, c2), 800, 600);
         cSys->SetGridy();
 
         hSysTotalRel->SetLineColor(kBlack);
         hSysTotalRel->SetLineWidth(3);
         hSysTotalRel->SetMinimum(0.0);
-        hSysTotalRel->SetMaximum(5.50); // Zobrazení rozsahu 0 - 50 %
+        hSysTotalRel->SetMaximum(5.50);
         hSysTotalRel->Draw();
 
         hSysIter->SetLineColor(kRed+1);
@@ -1169,17 +1186,18 @@ void processSystematicUncertainties(
         legSys->AddEntry(hSysIter,     Form("Iteration (%d #pm 1)", bestBayesIter), "l");
         legSys->AddEntry(hSysMethod,   Form("Method (Bayes vs SVD k=%d)", kRegSvd), "l");
         legSys->AddEntry(hSysPrior,    "Prior shape", "l");
-        legSys->AddEntry(hSysBinShift, "Bin shift (#pm 1 GeV)", "l");
+        legSys->AddEntry(hSysBinShift, "Binning variation", "l");
         legSys->Draw("SAME");
 
         fOut->cd();
         cSys->Write();
     }
 
-    /*fOut->Close();
+    fOut->Close();
     fDef->Close();
     if (fSvd) fSvd->Close();
-    if (fPrior) fPrior->Close();*/
+    if (fPrior) fPrior->Close();
+    if (fShifted) fShifted->Close();
 
     std::cout << "\nSystematic uncertainties calculation finished. Saved to: " << outFile << std::endl;
 }
@@ -1219,27 +1237,40 @@ void unfolding() {
 
 
     
-    processDataUnfolding("RawDeltaRecoil.root", "TotalResponseMatrices.root", "deltaRecoil", "UnfoldedResults_DeltaRecoil.root");
-    //processRefoldingTest("UnfoldedResults_DeltaRecoil.root", "RefoldingTestResults.root");
+    processDataUnfolding("RawDeltaRecoil.root", 
+                         "TotalResponseMatrices.root", 
+                         "deltaRecoil", 
+                         "UnfoldedResults_DeltaRecoil.root");
+
+    processDataUnfolding("RawDeltaRecoil.root", 
+                         "TotalResponseMatrices.root", 
+                         "deltaRecoil", 
+                         "UnfoldedResults_DeltaRecoil_AltBinning.root",
+                         nullptr,
+                         jetPtMeasAlt,
+                         jetPtTrueAlt);
+
+
+
+    processRefoldingTest("UnfoldedResults_DeltaRecoil.root", "RefoldingTestResults.root");
     //processClosureTest("UnfoldedResults_DeltaRecoil.root", "ClosureTestResults.root");
     processCentralityRatio(0, 10, 5,    // Centralita 0-10%, iterace 4
                            50, 100, 5); // Centralita 50-100%, iterace 5
-                           /*
+                           
     processSvdUnfoldingAndCompare(7, 5,          // kRegSVD, bestBayesIter
                                  "RawDeltaRecoil.root", 
                                  "TotalResponseMatrices.root", 
                                  "UnfoldedResults_DeltaRecoil.root", 
                                  "deltaRecoil", 
                                  "SVD_vs_Bayes_Comparison.root"
-    );*/
+    );
 
-    /*
-    processSystematicUncertainties(7, 5,         // kRegSVD, bestBayesIter
-        "UnfoldedResults_DeltaRecoil.root",
-        "SVD_vs_Bayes_Comparison.root",
-        "UnfoldedResults_DeltaRecoil_SVDPrior.root",
-        "SystematicUncertainties.root"
-    );*/
+    processSystematicUncertainties(7, 5,
+                                   "UnfoldedResults_DeltaRecoil.root",
+                                   "SVD_vs_Bayes_Comparison.root",
+                                   "UnfoldedResults_DeltaRecoil_SVDPrior.root",
+                                   "SystematicUncertainties.root",
+                                   "UnfoldedResults_DeltaRecoil_AltBinning.root");
 
 
 
