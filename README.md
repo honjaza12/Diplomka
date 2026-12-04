@@ -1,6 +1,6 @@
 # Recoil-Jet $p_{\mathrm{T}}$ Spectrum Unfolding (ALICE / CERN)
 
-Statistical data analysis and signal reconstruction pipeline developed in **C++** using **CERN ROOT** and **RooUnfold** as part of my Master's thesis in Nuclear and Particle Physics at CTU in Prague (FNSPE).
+Statistical data analysis and signal reconstruction pipeline developed in **C++** using **CERN ROOT** and **RooUnfold** as part of my Master's thesis in Nuclear and Particle Physics at CTU in Prague.
 
 ## Overview
 Experimental measurements of particle jets are distorted by finite detector resolution and background fluctuations. This repository implements regularized matrix inversion (unfolding) algorithms to reconstruct true transverse momentum ($p_{\mathrm{T}}$) distributions from raw experimental data and quantify systematic uncertainties.
