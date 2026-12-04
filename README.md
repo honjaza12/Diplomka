@@ -17,5 +17,7 @@ Experimental measurements of particle jets are distorted by finite detector reso
 * **Environment:** Linux (Ubuntu), Git
 
 ## Repository Structure
-* `unfolding.cpp` – Core unfolding pipeline, regularization tuning, and spectrum comparison
+* **`Recoil_jet_shifted.c`** – Calculation of raw recoil jet yields ($\Delta_{\mathrm{recoil}}$) and background fluctuation ($\delta p_{\mathrm{T}}$) distributions across centrality classes.
+* **`RM.cpp`** – Construction and normalization of detector and background response matrices.
+* **`unfolding.cpp`** – Iterative Bayesian and SVD unfolding using `RooUnfold`, closure/refolding validation tests, $I_{\mathrm{AA}}$ centrality ratio calculation, and systematic uncertainty evaluation (iterations, unfolding method, prior shape, and binning variations).
 
